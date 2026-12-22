@@ -15,6 +15,10 @@ venv/
 .env.local
 backend/brightdata_api_key.txt
 backend/docs/
+.marketplace-session/
+facebook_cookies.json
+facebook_state.json
+graphql_debug/
 
 # Outros
 dist/
