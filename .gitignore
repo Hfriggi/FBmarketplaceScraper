@@ -20,3 +20,4 @@ backend/docs/
 dist/
 build/
 *.egg-info/
+CONTEXTO.md
