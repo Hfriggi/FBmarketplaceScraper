@@ -1,5 +1,10 @@
 brightdata_api_key.txt
 facebook_cookies.json
+facebook_state.json
+.marketplace-session/
+graphql_debug/
+.env
+.env.local
 docs/
 venv/
 __pycache__/

@@ -3,7 +3,7 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - backend
     environment:
@@ -12,6 +12,8 @@ services:
   backend:
     build: ./backend
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
+    environment:
+      - FLASK_HOST=0.0.0.0
     volumes:
-      - ./backend:/app
+      - ./backend:/app:ro

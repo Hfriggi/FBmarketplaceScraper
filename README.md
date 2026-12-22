@@ -1,69 +1,85 @@
 # FBmarketplaceScraper
 
-Busca anúncios do Facebook Marketplace por meio da API de Web Scraper da
-Bright Data. O backend não abre navegador e não usa login, senha ou cookies do
-Facebook.
+Busca anúncios do Facebook Marketplace por HTTP usando o GraphQL interno do site
+via [facebook-gql-scraper](https://github.com/XD-MHLOO/facebook-gql-scraper#search-marketplace).
+O backend Flask não usa Bright Data, não abre navegador durante a busca e não pede
+usuário nem senha. O React continua consumindo `POST /scrape`.
 
-## Configuração
+## Sessão e execução local
 
-Pré-requisitos: Python 3.10+ e Node.js 18+.
+1. Entre manualmente na sua conta do Facebook e confirme que ela tem acesso ao
+   Marketplace. Use o modo autenticado descrito na
+   [documentação da biblioteca](https://github.com/XD-MHLOO/facebook-gql-scraper#authentication-modes)
+   para preparar um JSON **somente com os cookies do Facebook**, no formato de
+   lista de objetos com `name` e `value`.
+2. Salve o arquivo em `backend/.marketplace-session/cookies.json`. Essa pasta é
+   ignorada pelo Git e pelo build Docker. Para usar outro local, defina
+   `FACEBOOK_COOKIES_FILE` no `.env` da raiz. Caminhos relativos são interpretados
+   a partir de `backend`. Não reutilize o arquivo legado de cookies rastreado no Git.
+3. Com Python 3.10+ e Node.js 18+, rode `.\start-all.ps1` na raiz. Se preferir
+   Docker, use `docker compose up --build` com o arquivo no local padrão: o
+   Compose monta `backend` em modo somente leitura e não lê o `.env` local
+   para dentro do contêiner.
 
-Informe a chave da Bright Data de uma destas formas:
+Interface: http://localhost:3000. API: http://localhost:5000.
+`GET /health` informa se o arquivo está configurado, sem testar a sessão.
+Se o Facebook recusar a sessão, atualize o arquivo local e inicie uma nova busca.
 
-- variável `BRIGHTDATA_API_KEY` no arquivo `.env` da raiz; ou
-- arquivo local `backend/brightdata_api_key.txt`.
+## Busca
 
-Os dois arquivos estão ignorados pelo Git. O dataset padrão é
-`gd_lvt9iwuh6fbcwmx1a` e pode ser alterado por `BRIGHTDATA_DATASET_ID`.
-
-Na raiz do projeto, execute no PowerShell:
-
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\start-all.ps1
-```
-
-- Frontend: http://localhost:3000
-- Backend: http://localhost:5000
-- Saúde do backend: http://localhost:5000/health
-
-## Consulta do backend
-
-`POST /scrape` aceita, por exemplo:
+`POST /scrape` recebe um objeto JSON:
 
 ```json
 {
-  "query": "canon",
-  "baseLocation": "blumenau",
+  "query": "RTX 3060 Ti",
+  "baseLocation": "indaial",
   "minPrice": 500,
-  "maxPrice": 3000,
-  "daysSinceListed": 3,
-  "radius": 20,
+  "maxPrice": 1500,
+  "radius": 100,
+  "daysSinceListed": 7,
   "sortBy": "newest",
-  "deliveryMethod": "local_pick_up",
+  "itemCondition": "used_good",
+  "isStockAvailable": true,
+  "deliveryMethod": "all",
   "exact": false,
-  "limit": 50
+  "includeDetails": false,
+  "limit": 20
 }
 ```
 
-Valores de `baseLocation`: `indaial` ou `blumenau`.
+| Campo | Valores e comportamento |
+| --- | --- |
+| `query` | Palavra-chave obrigatória. |
+| `baseLocation` | `indaial` (padrão) ou `blumenau`. Em vez da cidade, envie o par `latitude` e `longitude` para definir o centro. |
+| `minPrice`, `maxPrice` | Preços inteiros na unidade da moeda do Marketplace, sem multiplicar por 100. Opcionais. |
+| `radius` | 1–500 km; padrão 20 km. É enviado ao Marketplace. |
+| `daysSinceListed` | 1–30; padrão 1. Envie `null` para não solicitar recência. |
+| `sortBy` | `suggested`, `newest` (padrão), `distance`, `price_asc`, `price_desc`. |
+| `itemCondition` | `new`, `used_like_new`, `used_good`, `used_fair`; omita para todas. |
+| `isStockAvailable` | `true` (padrão), `false` ou `null` para omitir o filtro. |
+| `deliveryMethod` | `all`, `local_pick_up` (padrão) ou `shipping`. Aplicado localmente quando o anúncio informa a modalidade. |
+| `exact` | Se `true`, exige que o título contenha a expressão buscada, ignorando maiúsculas e minúsculas. |
+| `includeDetails` | Se `true`, busca dados adicionais de cada anúncio; aumenta o número de requisições e a latência. |
+| `limit` | Até 50 anúncios examinados por resposta; padrão 50. Filtros locais podem reduzir o número entregue. |
 
-Valores de `sortBy`: `suggested`, `newest`, `distance`, `price_asc` ou
-`price_desc`.
+A resposta contém `resultados`, `total` (da resposta atual), `consulta` e
+`cursor`. Se o cursor não for nulo, faça outro `POST /scrape` enviando somente
+`{"cursor":"..."}`. O cursor expira após 15 minutos, ao reiniciar o backend ou
+trocar a sessão, e pode ser descartado quando o cache local encher.
 
-Valores de `deliveryMethod`: `all`, `local_pick_up` ou `shipping`.
+`GET /listings/<id>` busca os detalhes de um anúncio por ID: descrição,
+atributos, imagens, vídeos, status e dados de entrega quando disponíveis.
+Consultas bem-sucedidas de detalhes são reutilizadas por até dois minutos, na
+mesma sessão do Facebook, sem nova chamada ao provedor.
+A busca normal prioriza os campos do resultado de busca, sem fazer uma chamada
+extra para completar cada anúncio. `distanciaKm`, quando disponível, é uma
+estimativa em linha reta; sem coordenadas do anúncio, é `null`.
 
-O limite máximo por consulta é 50 anúncios. A coleta da Bright Data é
-assíncrona; o backend aguarda o snapshot por até 180 segundos. Esse tempo pode
-ser alterado com `BRIGHTDATA_POLL_TIMEOUT_SECONDS`.
-
-## Distância
-
-O parâmetro `radius`, em quilômetros, é enviado ao filtro do Facebook ao redor
-da cidade escolhida. Indaial usa o location ID `104032612966151` e Blumenau usa
-`106081109431806`.
-
-O Facebook pode incluir anúncios fora do raio solicitado. Como o dataset da
-Bright Data retorna apenas o texto da localização, sem latitude/longitude, o
-backend não afirma uma distância exata e devolve `distanciaKm: null` junto de
-`distanceIsApproximate: true` nos metadados da consulta.
+Os erros da API incluem `erro` e `codigo`: sessão ausente ou inválida (503),
+sessão recusada (401), acesso negado (403), anúncio indisponível (404), cursor
+expirado (410), limite do Facebook (429), falha do provedor (502) e timeout (504).
+Na primeira consulta, o SDK carrega scripts públicos para localizar a operação
+GraphQL. O backend dá até 90 segundos para a busca e mantém os metadados da
+operação em memória para não repetir essa etapa após uma consulta bem-sucedida.
+Ao testar pelo PowerShell, use `-TimeoutSec 100` para receber o erro do backend.
+O GraphQL usado é interno, não uma API pública da Meta, e pode mudar.
