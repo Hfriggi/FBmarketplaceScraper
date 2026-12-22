@@ -1,10 +1,12 @@
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime, timezone
-from functools import partial
 from itertools import islice
 from math import asin, cos, isfinite, radians, sin, sqrt
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
+from time import monotonic
 from urllib.parse import urlsplit
 
 from facebook_gql_scraper import FacebookContext, MarketplaceListing, SearchEngine
@@ -19,6 +21,30 @@ from facebook_gql_scraper.exceptions import (
     SessionExpiredError,
 )
 from requests import RequestException, Timeout
+from urllib3.util import Timeout as HttpTimeout
+
+
+REQUEST_BUDGET_SECONDS = 90
+HTTP_TIMEOUT_SECONDS = 10
+
+
+class LookupDeadlineExceeded(Timeout, SessionExpiredError):
+    """A timeout that also stops the SDK's bundle-discovery retry loop."""
+
+
+def limit_request(send, deadline):
+    def send_with_deadline(method, url, **kwargs):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise LookupDeadlineExceeded()
+        timeout = min(remaining, HTTP_TIMEOUT_SECONDS)
+        kwargs["timeout"] = HttpTimeout(total=timeout, connect=timeout, read=timeout)
+        response = send(method, url, **kwargs)
+        if monotonic() >= deadline:
+            raise LookupDeadlineExceeded()
+        return response
+
+    return send_with_deadline
 
 
 class MarketplaceError(RuntimeError):
@@ -31,6 +57,8 @@ class MarketplaceError(RuntimeError):
 class Marketplace:
     def __init__(self, cookies_file):
         self.cookies_file = cookies_file
+        self._operations = {}
+        self._operations_lock = Lock()
 
     def session_version(self):
         try:
@@ -63,10 +91,30 @@ class Marketplace:
                     raise MarketplaceError(
                         "sessao_invalida", 503, "O arquivo não contém uma sessão autenticada do Facebook.",
                     )
-                session.request = partial(session.request, timeout=20)
+                # The 0.13 loader discards cookie domains; don't send login
+                # cookies to the CDN while the SDK loads public scripts.
+                cookies = session.cookies.get_dict()
+                session.cookies.clear()
+                for name, value in cookies.items():
+                    session.cookies.set(name, value, domain=".facebook.com", secure=True)
+                del cookies
+                with self._operations_lock:
+                    context.operations = deepcopy(self._operations)
+                deadline = monotonic() + REQUEST_BUDGET_SECONDS
+                session.request = limit_request(session.request, deadline)
+                context.operation_discovery.timeout_sec = 5
                 session.hooks["response"].append(check_http_status)
                 try:
                     yield context
+                    if monotonic() >= deadline:
+                        raise LookupDeadlineExceeded()
+                    # Cache only operation metadata, never the SDK's session token.
+                    with self._operations_lock:
+                        self._operations.update(deepcopy(context.operations))
+                except Timeout:
+                    raise MarketplaceError(
+                        "timeout_facebook", 504, "O Facebook não respondeu no tempo esperado.",
+                    ) from None
                 except (SessionExpiredError, LoginRequiredError, DtsgTokenFetchError, DtsgTokenStillInvalidError):
                     raise MarketplaceError(
                         "sessao_expirada", 401, "O Facebook não aceitou a sessão. Atualize-a no backend.",
@@ -83,11 +131,7 @@ class Marketplace:
                     raise MarketplaceError(
                         "acesso_facebook_negado", 403, "O Facebook não permitiu acessar este recurso.",
                     ) from None
-                except Timeout:
-                    raise MarketplaceError(
-                        "timeout_facebook", 504, "O Facebook não respondeu no tempo esperado.",
-                    ) from None
-                except (RequestException, FacebookGqlScraperException, ValueError, TypeError, IndexError, KeyError):
+                except (RequestException, FacebookGqlScraperException, ValueError, TypeError, LookupError):
                     raise MarketplaceError(
                         "falha_facebook", 502, "Não foi possível consultar o Marketplace.",
                     ) from None

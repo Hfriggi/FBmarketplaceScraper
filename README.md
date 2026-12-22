@@ -76,4 +76,8 @@ estimativa em linha reta; sem coordenadas do anúncio, é `null`.
 Os erros da API incluem `erro` e `codigo`: sessão ausente ou inválida (503),
 sessão recusada (401), acesso negado (403), anúncio indisponível (404), cursor
 expirado (410), limite do Facebook (429), falha do provedor (502) e timeout (504).
+Na primeira consulta, o SDK carrega scripts públicos para localizar a operação
+GraphQL. O backend dá até 90 segundos para a busca e mantém os metadados da
+operação em memória para não repetir essa etapa após uma consulta bem-sucedida.
+Ao testar pelo PowerShell, use `-TimeoutSec 100` para receber o erro do backend.
 O GraphQL usado é interno, não uma API pública da Meta, e pode mudar.

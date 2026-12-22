@@ -5,13 +5,15 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from facebook_gql_scraper import MarketplaceListing
 from facebook_gql_scraper.exceptions import MarketplaceListingNotFoundError, SessionExpiredError
 from facebook_gql_scraper.facebookGraphql import CometMarketplaceSearchContentPaginationQueryGraphQL
+from requests import Request
 
 from app import create_app
+from marketplace import LookupDeadlineExceeded, Marketplace, limit_request
 
 
 def search_response(*ids, next_cursor=None):
@@ -94,6 +96,38 @@ class MarketplaceApiTest(unittest.TestCase):
             response = self.client.post("/scrape", json={"query": "RTX"})
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json["codigo"], "sessao_expirada")
+
+    def test_deadline_returns_504_and_stops_new_requests(self):
+        send = Mock()
+        with patch("marketplace.monotonic", return_value=35):
+            with self.assertRaises(LookupDeadlineExceeded):
+                limit_request(send, 35)("GET", "https://example.com/")
+        send.assert_not_called()
+
+        with patch.object(
+            CometMarketplaceSearchContentPaginationQueryGraphQL, "send",
+            side_effect=LookupDeadlineExceeded,
+        ):
+            response = self.client.post("/scrape", json={"query": "RTX"})
+        self.assertEqual(response.status_code, 504)
+        self.assertEqual(response.json["codigo"], "timeout_facebook")
+
+    def test_login_cookies_are_not_sent_to_the_cdn(self):
+        with Marketplace(self.cookies).context() as context:
+            facebook = context.session.prepare_request(Request("GET", "https://www.facebook.com/"))
+            cdn = context.session.prepare_request(Request("GET", "https://static.xx.fbcdn.net/"))
+        self.assertIn("xs=test-session", facebook.headers["Cookie"])
+        self.assertNotIn("Cookie", cdn.headers)
+
+    def test_operation_metadata_is_cached_without_the_session_token(self):
+        marketplace = Marketplace(self.cookies)
+        with marketplace.context() as context:
+            context.operations["test_operation"] = {"docId": "42", "args": {}}
+            context.csrf_token = "test-secret"
+
+        with marketplace.context() as context:
+            self.assertEqual(context.operations["test_operation"]["docId"], "42")
+            self.assertIsNone(context.csrf_token)
 
     def test_optional_details_enrich_the_search_and_measure_distance(self):
         def enrich(listing):
