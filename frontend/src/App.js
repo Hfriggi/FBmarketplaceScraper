@@ -13,6 +13,13 @@ const CONDITIONS = {
 };
 const SUGGESTIONS = ['RTX 3060 Ti', 'Bicicleta', 'Notebook'];
 const distanceFormat = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
+const publicationFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium' });
+
+function formatPublicationDate(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? publicationFormat.format(date) : null;
+}
 
 async function request(path, controller, body) {
   const timeout = setTimeout(() => controller.abort('timeout'), 100000);
@@ -69,7 +76,13 @@ function ListingCard({ listing }) {
 
   const place = listing.localizacao || 'Localização não informada';
   const distance = listing.distanciaKm;
-  const otherPhotos = (details?.imagens || []).filter(url => url && url !== listing.imagem);
+  const photos = [...new Set((details?.imagens || []).filter(Boolean))];
+  const published = formatPublicationDate(details?.dataPublicacao);
+  const detailFields = [
+    ['Condição', CONDITIONS[details?.condicao] || details?.condicao],
+    ['Localização', details?.localizacao === 'Localização não informada' ? null : details?.localizacao],
+    ['Publicado em', published],
+  ].filter(([, value]) => value);
 
   return (
     <li className="listing-card">
@@ -98,26 +111,35 @@ function ListingCard({ listing }) {
             <details onToggle={event => {
               if (event.currentTarget.open && detailStatus === 'idle') loadDetails();
             }}>
-              <summary>Detalhes do anúncio</summary>
-              <div className="listing-details" aria-live="polite">
-                {detailStatus === 'loading' && <p>Carregando detalhes…</p>}
+              <summary>{detailStatus === 'loading' ? 'Carregando detalhes…' : 'Detalhes do anúncio'}</summary>
+              <div className="listing-details">
+                {detailStatus === 'loading' && (
+                  <p role="status">Buscando descrição e fotos no Facebook. A primeira abertura pode demorar.</p>
+                )}
                 {detailError && (
                   <>
-                    <p>{detailError}</p>
+                    <p className="detail-error" role="alert">{detailError}</p>
                     <button type="button" className="text-button" onClick={loadDetails}>Tentar novamente</button>
                   </>
                 )}
                 {details && (
                   <>
-                    {details.condicao && <p><strong>Condição:</strong> {CONDITIONS[details.condicao] || details.condicao}</p>}
+                    <p className="sr-only" role="status">Detalhes carregados.</p>
+                    {detailFields.length > 0 && (
+                      <dl className="detail-fields">
+                        {detailFields.map(([label, value]) => (
+                          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+                        ))}
+                      </dl>
+                    )}
                     <p className="description">{details.descricao || 'Descrição não informada.'}</p>
-                    {otherPhotos.length > 0 && (
-                      <ul className="detail-photos" aria-label="Mais fotos do anúncio">
-                        {otherPhotos.map((url, index) => (
+                    {photos.length > 0 && (
+                      <ul className="detail-photos" aria-label="Fotos do anúncio">
+                        {photos.map((url, index) => (
                           <li key={url}>
                             <a href={url} target="_blank" rel="noopener noreferrer"
-                              aria-label={`Abrir foto adicional ${index + 1} em nova aba`}>
-                              <img src={url} alt={`Foto adicional ${index + 1}`} loading="lazy" />
+                              aria-label={`Abrir foto ${index + 1} em nova aba`}>
+                              <img src={url} alt={`Foto ${index + 1} do anúncio`} loading="lazy" />
                             </a>
                           </li>
                         ))}

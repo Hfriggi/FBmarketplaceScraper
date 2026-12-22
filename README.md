@@ -69,6 +69,8 @@ trocar a sessão, e pode ser descartado quando o cache local encher.
 
 `GET /listings/<id>` busca os detalhes de um anúncio por ID: descrição,
 atributos, imagens, vídeos, status e dados de entrega quando disponíveis.
+Consultas bem-sucedidas de detalhes são reutilizadas por até dois minutos, na
+mesma sessão do Facebook, sem nova chamada ao provedor.
 A busca normal prioriza os campos do resultado de busca, sem fazer uma chamada
 extra para completar cada anúncio. `distanciaKm`, quando disponível, é uma
 estimativa em linha reta; sem coordenadas do anúncio, é `null`.

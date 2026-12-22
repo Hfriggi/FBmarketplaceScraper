@@ -164,8 +164,30 @@ class MarketplaceApiTest(unittest.TestCase):
         self.assertEqual(lookup.call_args.args[-1], "42")
         self.assertEqual(response.json["descricao"], "Uma GPU")
         self.assertEqual(response.json["dataPublicacao"], "1970-01-01T00:00:00+00:00")
-        with patch.object(MarketplaceListing, "from_listing_id", side_effect=MarketplaceListingNotFoundError):
-            self.assertEqual(self.client.get("/listings/42").status_code, 404)
+        with patch.object(MarketplaceListing, "from_listing_id", side_effect=MarketplaceListingNotFoundError) as lookup:
+            self.assertEqual(self.client.get("/listings/43").status_code, 404)
+            self.assertEqual(self.client.get("/listings/43").status_code, 404)
+            self.assertEqual(lookup.call_count, 2)
+
+    def test_details_cache_expires_and_is_scoped_to_the_session_file(self):
+        listing = MarketplaceListing(None, {"id": "42", "description": "Uma GPU"})
+        with patch.object(MarketplaceListing, "from_listing_id", return_value=listing) as lookup, patch(
+            "marketplace.monotonic", return_value=10,
+        ) as clock:
+            first = self.client.get("/listings/42")
+            second = self.client.get("/listings/42")
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(second.json, first.json)
+            lookup.assert_called_once()
+
+            clock.return_value = 130
+            self.assertEqual(self.client.get("/listings/42").status_code, 200)
+            self.assertEqual(lookup.call_count, 2)
+
+            with self.cookies.open("a", encoding="utf-8") as file:
+                file.write("\n")
+            self.assertEqual(self.client.get("/listings/42").status_code, 200)
+            self.assertEqual(lookup.call_count, 3)
 
 
 if __name__ == "__main__":

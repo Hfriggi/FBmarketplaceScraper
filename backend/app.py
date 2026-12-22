@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 
-from marketplace import Marketplace, MarketplaceError, normalize_listing
+from marketplace import Marketplace, MarketplaceError
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -226,7 +226,7 @@ def create_app():
     def listing_details(listing_id):
         if not listing_id.isascii() or not listing_id.isdecimal() or len(listing_id) > 32:
             raise ValidationError("Informe um ID numérico de anúncio.")
-        return jsonify(normalize_listing(marketplace.details(listing_id)))
+        return jsonify(marketplace.details(listing_id))
 
     return app
 

@@ -1,3 +1,4 @@
+from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -26,6 +27,8 @@ from urllib3.util import Timeout as HttpTimeout
 
 REQUEST_BUDGET_SECONDS = 90
 HTTP_TIMEOUT_SECONDS = 10
+DETAIL_CACHE_SECONDS = 120
+MAX_CACHED_DETAILS = 128
 
 
 class LookupDeadlineExceeded(Timeout, SessionExpiredError):
@@ -59,6 +62,8 @@ class Marketplace:
         self.cookies_file = cookies_file
         self._operations = {}
         self._operations_lock = Lock()
+        self._details_cache = OrderedDict()
+        self._details_lock = Lock()
 
     def session_version(self):
         try:
@@ -169,9 +174,25 @@ class Marketplace:
         return results, continuation, version
 
     def details(self, listing_id):
-        self.session_version()
+        key = (self.session_version(), listing_id)
+        with self._details_lock:
+            cached = self._details_cache.get(key)
+            if cached is not None:
+                expires_at, details = cached
+                if monotonic() < expires_at:
+                    self._details_cache.move_to_end(key)
+                    return details
+                del self._details_cache[key]
+
         with self.context() as context:
-            return MarketplaceListing.from_listing_id(context, listing_id)._asdict()
+            listing = MarketplaceListing.from_listing_id(context, listing_id)
+            details = normalize_listing(listing._asdict())
+        with self._details_lock:
+            self._details_cache[key] = (monotonic() + DETAIL_CACHE_SECONDS, details)
+            self._details_cache.move_to_end(key)
+            if len(self._details_cache) > MAX_CACHED_DETAILS:
+                self._details_cache.popitem(last=False)
+        return details
 
 
 def check_http_status(response, **_):
