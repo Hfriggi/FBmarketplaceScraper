@@ -14,6 +14,7 @@ const CONDITIONS = {
 const SUGGESTIONS = ['RTX 3060 Ti', 'Bicicleta', 'Notebook'];
 const distanceFormat = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
 const publicationFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium' });
+const currencyFormat = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 
 function formatPublicationDate(value) {
   if (!value) return null;
@@ -21,16 +22,53 @@ function formatPublicationDate(value) {
   return Number.isFinite(date.getTime()) ? publicationFormat.format(date) : null;
 }
 
-async function request(path, controller, body) {
-  const timeout = setTimeout(() => controller.abort('timeout'), 100000);
+async function request(path, controller, body, onEvent) {
+  let timeout;
+  function resetTimeout() {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => controller.abort('timeout'), 100000);
+  }
+  resetTimeout();
   try {
     const options = body === undefined ? {} : {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     };
+    if (onEvent) options.headers.Accept = 'application/x-ndjson';
     const response = await fetch(`${API_URL}${path}`, { ...options, signal: controller.signal });
+    if (response.ok && onEvent) {
+      if (!response.headers.get('Content-Type')?.includes('application/x-ndjson') || !response.body) {
+        throw new Error('O backend não retornou o fluxo de resultados esperado.');
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = '';
+      let finished = false;
+      try {
+        while (!finished) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          resetTimeout();
+          pending += decoder.decode(chunk.value, { stream: true });
+          const lines = pending.split('\n');
+          pending = lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const event = JSON.parse(line);
+            onEvent(event);
+            finished = event.tipo === 'fim';
+          }
+        }
+        if (!finished) throw new Error('A conexão terminou antes de concluir todas as buscas.');
+      } finally {
+        reader.releaseLock();
+      }
+      return;
+    }
     const data = await response.json().catch(() => null);
     if (!response.ok || !data) {
-      throw new Error(data?.erro || `Não foi possível carregar os dados (HTTP ${response.status}).`);
+      const error = new Error(data?.erro || `Não foi possível carregar os dados (HTTP ${response.status}).`);
+      error.status = response.status;
+      throw error;
     }
     return data;
   } catch (error) {
@@ -96,6 +134,16 @@ function ListingCard({ listing }) {
       </div>
       <div className="listing-content">
         <p className="listing-price">{listing.preco || 'Preço não informado'}</p>
+        {listing.modeloMonitorado && (
+          <div className="deal-info">
+            <strong>{listing.modeloMonitorado}</strong>
+            <span>Teto: {currencyFormat.format(listing.precoTeto)}</span>
+            <span>{currencyFormat.format(listing.abaixoDoTeto)} abaixo do teto</span>
+          </div>
+        )}
+        {listing.frasesEncontradas?.length > 0 && (
+          <p className="deal-phrases">Frases encontradas: {listing.frasesEncontradas.join(' · ')}</p>
+        )}
         <h3>{listing.titulo}</h3>
         <p className="listing-location">
           {place}{Number.isFinite(distance) && ` · ${distanceFormat.format(distance)} km aprox.`}
@@ -156,7 +204,170 @@ function ListingCard({ listing }) {
   );
 }
 
+function Opportunities() {
+  const [location, setLocation] = useState('indaial');
+  const [radius, setRadius] = useState('20');
+  const [listings, setListings] = useState([]);
+  const [rules, setRules] = useState([]);
+  const [phrases, setPhrases] = useState([]);
+  const [notice, setNotice] = useState('');
+  const [errors, setErrors] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [sort, setSort] = useState('recent');
+  const active = useRef(null);
+  useEffect(() => () => active.current?.abort(), []);
+
+  async function scan(event) {
+    event.preventDefault();
+    if (active.current) return;
+    const cheapOnly = event.nativeEvent.submitter?.value === 'cheap';
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    setErrors([]);
+    setListings([]);
+    setNotice('Carregando regras do monitor…');
+    const unique = new Map();
+    let successful = 0;
+    const area = { baseLocation: location, radius: Number(radius) };
+
+    function addListings(newListings) {
+      for (const listing of newListings) {
+        const previous = unique.get(listing.id);
+        if (previous) {
+          const matches = new Set([...(previous.frasesEncontradas || []), ...(listing.frasesEncontradas || [])]);
+          unique.set(listing.id, { ...previous, frasesEncontradas: [...matches] });
+        } else {
+          unique.set(listing.id, listing);
+        }
+      }
+      setListings([...unique.values()]);
+    }
+
+    try {
+      if (cheapOnly) {
+        setPhrases([]);
+        await request('/oportunidades/consultar-baratos', controller, area, update => {
+          switch (update.tipo) {
+            case 'regras':
+              setRules(update.regras);
+              break;
+            case 'progresso':
+              setNotice(`Consultando ${update.modelo} (${update.atual} de ${update.modelos})…`);
+              break;
+            case 'resultados':
+              addListings(update.resultados);
+              break;
+            case 'erro':
+              setErrors(previous => [...previous, `${update.modelo}: ${update.erro}`]);
+              break;
+            case 'fim':
+              setNotice(`${update.concluidas} de ${update.modelos} modelos consultados · ${update.total} anúncios abaixo do teto.`);
+              break;
+            default:
+              break;
+          }
+        });
+        return;
+      }
+
+      const { regras, frases = [] } = await request('/oportunidades/regras', controller);
+      setRules(regras);
+      setPhrases(frases);
+      const tasks = [
+        ...regras.map(rule => ({ label: rule.modelo, params: { modelo: rule.modelo } })),
+        ...frases.map(phrase => ({ label: phrase, params: { frase: phrase } })),
+      ];
+      for (const [index, task] of tasks.entries()) {
+        if (controller.signal.aborted) break;
+        setNotice(`Consultando ${task.label} (${index + 1} de ${tasks.length})…`);
+        try {
+          const data = await request('/oportunidades/consultar', controller, {
+            ...task.params, ...area,
+          });
+          successful += 1;
+          addListings(data.resultados);
+        } catch (error) {
+          if (controller.signal.aborted && controller.signal.reason !== 'timeout') break;
+          setErrors(previous => [...previous, `${task.label}: ${error.message}`]);
+          if (controller.signal.aborted || [401, 403, 429, 503].includes(error.status)) break;
+        }
+      }
+      setNotice(controller.signal.aborted && controller.signal.reason !== 'timeout'
+        ? 'Consulta cancelada. Os resultados já encontrados continuam abaixo.'
+        : `${successful} de ${tasks.length} buscas concluídas · ${unique.size} oportunidades encontradas.`);
+    } catch (error) {
+      if (controller.signal.aborted && controller.signal.reason !== 'timeout') {
+        setNotice('Consulta cancelada. Os resultados já encontrados continuam abaixo.');
+      } else {
+        setNotice('');
+        setErrors(previous => [...previous, error.message]);
+      }
+    } finally {
+      active.current = null;
+      setBusy(false);
+    }
+  }
+
+  const ordered = [...listings].sort(sort === 'discount'
+    ? (a, b) => (b.percentualAbaixoDoTeto ?? -1) - (a.percentualAbaixoDoTeto ?? -1)
+    : (a, b) => (Date.parse(b.dataPublicacao) || 0) - (Date.parse(a.dataPublicacao) || 0));
+
+  return (
+    <section className="opportunities" aria-labelledby="opportunities-title">
+      <h1 id="opportunities-title">Oportunidades</h1>
+      <p>Produtos abaixo dos seus tetos e anúncios com as frases que você acompanha.</p>
+      <form className="opportunities-controls" onSubmit={scan}>
+        <label>Cidade-base
+          <select value={location} onChange={event => setLocation(event.target.value)} disabled={busy}>
+            {Object.entries(CITIES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
+        <label>Raio de busca
+          <select value={radius} onChange={event => setRadius(event.target.value)} disabled={busy}>
+            {[5, 10, 20, 40, 60, 100, 150, 200, 500].map(km => <option key={km} value={km}>{km} km</option>)}
+          </select>
+        </label>
+        <button className="primary-button" type="submit" disabled={busy}>Buscar oportunidades</button>
+        <button className="secondary-button" type="submit" value="cheap" disabled={busy}>Consultar baratos</button>
+        {busy && <button className="secondary-button" type="button" onClick={() => active.current?.abort()}>Cancelar</button>}
+      </form>
+      {rules.length > 0 && (
+        <ul className="rule-list" aria-label="Tetos do monitor">
+          {rules.map(rule => <li key={rule.modelo}>{rule.modelo} · {currencyFormat.format(rule.precoTeto)}</li>)}
+        </ul>
+      )}
+      {phrases.length > 0 && (
+        <details className="advanced opportunity-phrases">
+          <summary>Frases monitoradas</summary>
+          <ul className="rule-list">
+            {phrases.map(phrase => <li key={phrase}>{phrase}</li>)}
+          </ul>
+        </details>
+      )}
+      <div className="opportunities-progress">
+        <div className="results-status" role="status">{notice}</div>
+        {listings.length > 0 && (
+          <label className="sort-control">Ordenar por
+            <select value={sort} onChange={event => setSort(event.target.value)}>
+              <option value="recent">Publicação, quando disponível</option>
+              <option value="discount">Maior percentual abaixo do teto</option>
+            </select>
+          </label>
+        )}
+      </div>
+      {errors.length > 0 && <ul className="error-banner opportunity-errors" role="alert">
+        {errors.map((error, index) => <li key={index}>{error}</li>)}
+      </ul>}
+      {ordered.length > 0 && <ul className="listings" aria-label="Anúncios encontrados pelo monitor">
+        {ordered.map(listing => <ListingCard key={listing.id} listing={listing} />)}
+      </ul>}
+    </section>
+  );
+}
+
 function App() {
+  const [view, setView] = useState('search');
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState(INITIAL_FILTERS);
   const [page, setPage] = useState(null);
@@ -242,18 +453,23 @@ function App() {
   const total = page?.listings.length || 0;
   return (
     <>
-      <a className="skip-link" href="#busca">Pular para a busca</a>
+      <a className="skip-link" href={view === 'search' ? '#busca' : '#opportunities-title'}>Pular para o conteúdo</a>
       <header className="site-header">
         <div className="shell header-inner">
           <span className="brand">
             <span className="brand-mark" aria-hidden="true"><i /></span>
             Radar <span>Marketplace</span>
           </span>
-          <a className="header-link" href="#resultados">Ir para resultados <span aria-hidden="true">↓</span></a>
+          <nav className="view-nav" aria-label="Modo de busca">
+            <button type="button" aria-pressed={view === 'search'} onClick={() => setView('search')}>Busca</button>
+            <button type="button" aria-pressed={view === 'opportunities'} onClick={() => setView('opportunities')}>Oportunidades</button>
+          </nav>
         </div>
       </header>
 
       <main className="shell">
+        <div hidden={view !== 'opportunities'}><Opportunities /></div>
+        <div hidden={view !== 'search'}>
         <form id="search-form" onSubmit={event => { event.preventDefault(); runSearch(query); }}>
           <section className="search-hero" aria-labelledby="page-title">
             <div className="hero-copy">
@@ -390,6 +606,7 @@ function App() {
               </button>
             )}
           </section>
+        </div>
         </div>
       </main>
     </>

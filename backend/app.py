@@ -8,10 +8,11 @@ from threading import Lock
 from time import monotonic
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
 
 from marketplace import Marketplace, MarketplaceError
+from opportunities import CONSOLE_MODELS, filter_opportunities, filter_phrase_opportunities, phrase_matches, read_rules
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -149,6 +150,20 @@ def parse_search(payload):
     )
 
 
+def parse_monitor_search(payload, query, ceiling=None):
+    return parse_search({
+        "query": f"console {query}" if ceiling is not None and query in CONSOLE_MODELS else query,
+        "baseLocation": payload.get("baseLocation", "indaial"),
+        "radius": payload.get("radius", 20),
+        "daysSinceListed": payload.get("daysSinceListed", 7),
+        "minPrice": 1 if ceiling is not None else None,
+        "maxPrice": ceiling,
+        "deliveryMethod": "all",
+        "sortBy": "newest",
+        "limit": 50 if ceiling is not None else 12,
+    })
+
+
 def create_app():
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
@@ -227,6 +242,99 @@ def create_app():
         if not listing_id.isascii() or not listing_id.isdecimal() or len(listing_id) > 32:
             raise ValidationError("Informe um ID numérico de anúncio.")
         return jsonify(marketplace.details(listing_id))
+
+    @app.get("/oportunidades/regras")
+    def opportunity_rules():
+        rules = read_rules(BASE_DIR / "monitor.json")
+        return jsonify(
+            regras=[{"modelo": model, "precoTeto": ceiling} for model, ceiling in rules["precos"].items()],
+            frases=rules["frases"],
+        )
+
+    def search_below_ceiling(search, model, ceiling, configured_models):
+        listings, _, _ = marketplace.search(search, None, None)
+        return filter_opportunities(listings, model, ceiling, configured_models)
+
+    @app.post("/oportunidades/consultar")
+    def opportunity_scan():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            raise ValidationError("Envie um objeto JSON.")
+        model = payload.get("modelo")
+        phrase = payload.get("frase")
+        rules = read_rules(BASE_DIR / "monitor.json")
+        if phrase is not None:
+            if model is not None or not isinstance(phrase, str) or phrase not in rules["frases"]:
+                raise ValidationError("Informe apenas uma frase cadastrada no monitor.")
+            search = parse_monitor_search(payload, phrase)
+        else:
+            if not isinstance(model, str) or model not in rules["precos"]:
+                raise ValidationError("Informe um modelo cadastrado no monitor.")
+            ceiling = rules["precos"][model]
+            search = parse_monitor_search(payload, model, ceiling)
+        if phrase is not None:
+            def needs_description(data):
+                return not data.get("is_sold") and not phrase_matches(rules["frases"], data.get("title"), data.get("description"))
+
+            listings, _, _ = marketplace.search(search, None, None, enrich_if=needs_description)
+            results = filter_phrase_opportunities(listings, rules["frases"])
+        else:
+            results = search_below_ceiling(search, model, ceiling, rules["precos"])
+            for result in results:
+                result["frasesEncontradas"] = phrase_matches(
+                    rules["frases"], result.get("titulo"), result.get("descricao"),
+                )
+        return jsonify(resultados=results, total=len(results))
+
+    @app.post("/oportunidades/consultar-baratos")
+    def scan_cheap_listings():
+        payload = request.get_json(silent=True) if request.get_data() else {}
+        if not isinstance(payload, dict):
+            raise ValidationError("Envie um objeto JSON.")
+        prices = read_rules(BASE_DIR / "monitor.json")["precos"]
+        searches = [(model, ceiling, parse_monitor_search(payload, model, ceiling)) for model, ceiling in prices.items()]
+
+        def scan_events():
+            seen = set()
+            successful = 0
+            yield {"tipo": "regras", "regras": [
+                {"modelo": model, "precoTeto": ceiling} for model, ceiling in prices.items()
+            ]}
+            for index, (model, ceiling, search) in enumerate(searches, start=1):
+                yield {"tipo": "progresso", "modelo": model, "atual": index, "modelos": len(searches)}
+                try:
+                    matches = search_below_ceiling(search, model, ceiling, prices)
+                except MarketplaceError as error:
+                    yield {"tipo": "erro", "modelo": model, "erro": str(error), "codigo": error.code, "status": error.status}
+                    if error.status in {401, 403, 429, 503}:
+                        break
+                    continue
+                results = []
+                for listing in matches:
+                    if listing["id"] not in seen:
+                        seen.add(listing["id"])
+                        results.append(listing)
+                successful += 1
+                yield {"tipo": "resultados", "resultados": results}
+            yield {"tipo": "fim", "total": len(seen), "concluidas": successful, "modelos": len(searches)}
+
+        if request.accept_mimetypes.best == "application/x-ndjson":
+            return Response(
+                (app.json.dumps(event) + "\n" for event in scan_events()),
+                mimetype="application/x-ndjson",
+                headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+            )
+
+        results, errors = [], []
+        for event in scan_events():
+            if event["tipo"] == "resultados":
+                results.extend(event["resultados"])
+            elif event["tipo"] == "erro":
+                errors.append({key: event[key] for key in ("modelo", "erro", "codigo", "status")})
+        if errors and event["concluidas"] == 0:
+            first = errors[0]
+            return jsonify(erro=first["erro"], codigo=first["codigo"], falhas=errors), first["status"]
+        return jsonify(resultados=results, total=len(results), concluidas=event["concluidas"], falhas=errors)
 
     return app
 

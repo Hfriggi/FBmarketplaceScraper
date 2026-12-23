@@ -83,3 +83,46 @@ GraphQL. O backend dá até 90 segundos para a busca e mantém os metadados da
 operação em memória para não repetir essa etapa após uma consulta bem-sucedida.
 Ao testar pelo PowerShell, use `-TimeoutSec 100` para receber o erro do backend.
 O GraphQL usado é interno, não uma API pública da Meta, e pode mudar.
+
+## Oportunidades
+
+Edite os tetos em reais e as frases no [monitor.json](./backend/monitor.json). Na aba
+**Oportunidades**, escolha a cidade e o raio e clique em **Buscar oportunidades**.
+O frontend consulta os modelos e as frases em sequência e reúne os resultados
+em uma única lista, sem repetir o mesmo anúncio. A busca examina até 50
+resultados por modelo e 12 por frase, dos últimos sete dias; não roda em segundo
+plano nem agenda novas buscas.
+
+Para as regras de preço, só entram anúncios em BRL com preço positivo e
+estritamente abaixo do teto. O monitor confere o modelo no título e descarta
+variantes Ti/Super e indicações de troca, entrada e defeito. Para PS4 e PS5,
+a busca usa `console PS4` ou `console PS5` e o monitor exige que o título
+identifique o console como produto principal. Jogos e acessórios avulsos ficam
+de fora, mas kits com o console continuam elegíveis. Essa triagem não baixa
+a descrição de cada anúncio.
+
+A regra genérica `CANON` aceita câmeras e lentes da marca sem um teto próprio.
+Um modelo Canon cadastrado separadamente usa apenas o próprio teto, mesmo se o
+anúncio aparecer na busca genérica.
+
+As frases são um critério separado, sem teto de preço: o título ou a descrição
+precisa conter uma das expressões configuradas, sem distinguir acentos ou
+maiúsculas. Se a busca por frase não trouxer a expressão no título, o backend
+consulta os detalhes do candidato. “Abaixo da FIPE” é apenas texto do anúncio;
+o monitor não verifica a tabela FIPE. A cobertura depende do que o Marketplace
+devolve para cada busca.
+
+**Consultar baratos** executa apenas as regras com teto, sem pesquisar
+as frases. O cliente não precisa enviar modelo nem palavra-chave:
+
+```http
+POST /oportunidades/consultar-baratos
+Content-Type: application/json
+
+{"baseLocation":"indaial","radius":65}
+```
+
+Por padrão, a API responde um JSON agregado com `resultados`, `total`,
+`concluidas` e `falhas`. O frontend solicita `Accept: application/x-ndjson`
+para mostrar progresso e anúncios à medida que cada modelo termina. Se houver
+falha em parte das consultas, os anúncios já encontrados continuam visíveis.

@@ -1,0 +1,29 @@
+{
+  "precos": {
+    "RTX 3060": 1700,
+    "RTX 4060": 2000,
+    "RTX 2060": 1500,
+    "RTX 5090": 6000,
+    "RTX 5060": 2100,
+    "RTX 3070": 1700,
+    "PS4": 1000,
+    "PS5": 2700,
+    "CANON T3": 600,
+    "CANON": 1000,
+    "CANON T5": 1000,
+    "CANON T3i": 1000,
+    "CANON 60D": 1000,
+    "CANON 70-200": 5000
+  },
+  "frases": [
+    "PRA SAIR LOGO",
+    "PRA SAIR RAPIDO",
+    "PRA HOJE",
+    "PRA SAIR HOJE",
+    "ABAIXO DA FIPE",
+    "BARATO",
+    "BARBADA",
+    "TORRANDO",
+    "REPASSE"
+  ]
+}

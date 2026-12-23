@@ -43,6 +43,37 @@ h1, h2, h3, p { margin: 0; }
 }
 .header-link { font-size: .88rem; font-weight: 650; text-underline-offset: 4px; }
 .header-link span { margin-left: 3px; }
+.view-nav { display: flex; gap: 5px; }
+.view-nav button {
+  padding: 9px 12px; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--muted); font-weight: 650;
+}
+.view-nav button[aria-pressed="true"] { color: var(--purple); background: var(--tint); border-color: var(--line); }
+
+.opportunities { padding: 34px 0 70px; }
+.opportunities h1 { font-size: clamp(2rem, 4vw, 3.1rem); letter-spacing: -.05em; }
+.opportunities > p { color: var(--muted); margin-top: 7px; }
+.opportunities-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-top: 22px; }
+.opportunities-controls label, .opportunities-progress label { display: grid; gap: 6px; color: var(--muted); font-size: .86rem; }
+.opportunities-controls select {
+  min-height: 44px; min-width: 130px; padding-inline: 10px;
+  color: var(--ink); background: var(--field); border: 1px solid var(--line); border-radius: 8px;
+}
+.rule-list { list-style: none; display: flex; flex-wrap: wrap; gap: 7px; margin: 14px 0 0; padding: 0; }
+.rule-list li { padding: 5px 10px; border: 1px solid var(--line); border-radius: 99px; color: var(--muted); font-size: .82rem; }
+.opportunities-progress { display: flex; align-items: end; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.opportunities-progress .sort-control { width: min(100%, 270px); }
+.opportunity-errors { padding-left: 32px; }
+.deal-info {
+  display: flex; flex-wrap: wrap; gap: 3px 9px; margin-top: 5px;
+  color: var(--purple); font-size: .8rem; line-height: 1.4;
+}
+.deal-phrases { margin-top: 7px; color: var(--purple); font-size: .82rem; line-height: 1.4; }
+@media (max-width: 470px) {
+  .view-nav button { padding-inline: 6px; font-size: .8rem; }
+  .opportunities-controls label { flex: 1 1 120px; }
+  .opportunities-controls select { min-width: 0; width: 100%; }
+}
 
 .search-hero {
   position: relative; isolation: isolate; overflow: hidden; margin-top: 30px;
