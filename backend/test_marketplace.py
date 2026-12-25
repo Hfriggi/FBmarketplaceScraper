@@ -13,7 +13,8 @@ from facebook_gql_scraper.facebookGraphql import CometMarketplaceSearchContentPa
 from requests import Request
 
 from app import create_app
-from marketplace import LookupDeadlineExceeded, Marketplace, limit_request
+from marketplace import LookupDeadlineExceeded, Marketplace, MarketplaceError, limit_request
+from opportunities import filter_opportunities
 
 
 def search_response(*ids, next_cursor=None):
@@ -188,6 +189,181 @@ class MarketplaceApiTest(unittest.TestCase):
                 file.write("\n")
             self.assertEqual(self.client.get("/listings/42").status_code, 200)
             self.assertEqual(lookup.call_count, 3)
+
+    def test_opportunities_use_the_configured_ceiling_and_exact_model(self):
+        def listing(listing_id, title, price, currency="BRL"):
+            return {
+                "id": listing_id, "titulo": title, "precoNumerico": price, "moeda": currency,
+                "link": f"https://www.facebook.com/marketplace/item/{listing_id}/",
+            }
+
+        candidates = [
+            listing("1", "Placa RTX3060 12 GB", 1500),
+            listing("1", "Placa RTX 3060 12 GB", 1500),
+            listing("2", "RTX 3060", 1700),
+            listing("3", "RTX 3060 Ti", 1200),
+            listing("4", "RTX 4060", 1200),
+            listing("5", "Troco RTX 3060", 900),
+            listing("6", "RTX 3060 com defeito", 200),
+            listing("7", "RTX 3060", 0),
+            listing("8", "RTX 3060", 100, "USD"),
+        ]
+        with patch.object(Marketplace, "search", return_value=(candidates, None, None)) as search:
+            response = self.client.post("/oportunidades/consultar", json={
+                "modelo": "RTX 3060", "baseLocation": "blumenau", "radius": 40, "maxPrice": 9999,
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["id"] for item in response.json["resultados"]], ["1"])
+        result = response.json["resultados"][0]
+        self.assertEqual((result["precoTeto"], result["abaixoDoTeto"]), (1700, 200))
+        self.assertEqual(search.call_args.args[0].sdk_options["filter_price_upper_bound"], 1700)
+        self.assertEqual(search.call_args.args[0].location_key, "blumenau")
+        self.assertEqual(self.client.post("/oportunidades/consultar", json={"modelo": "RTX 1234"}).status_code, 400)
+
+    def test_monitor_rule_list_and_super_variant(self):
+        response = self.client.get("/oportunidades/regras")
+        self.assertEqual({rule["modelo"]: rule["precoTeto"] for rule in response.json["regras"]}, {
+            "RTX 3060": 1700, "RTX 4060": 2000, "RTX 2060": 1500,
+            "RTX 5090": 6000, "RTX 5060": 2100, "RTX 3070": 1700, "PS4": 1000, "PS5": 2700,
+            "CANON T3": 600, "CANON": 1000, "CANON T5": 1000,
+            "CANON T3i": 1000, "CANON 60D": 1000, "CANON 70-200": 5000,
+        })
+        self.assertEqual(len(response.json["frases"]), 9)
+        self.assertIn("REPASSE", response.json["frases"])
+        self.assertEqual(filter_opportunities([{
+            "id": "10", "titulo": "RTX 2060-SUPER", "precoNumerico": 900, "moeda": "BRL",
+            "link": "https://www.facebook.com/marketplace/item/10/",
+        }], "RTX 2060", 1500), [])
+
+    def test_console_prices_exclude_other_models_and_accessories(self):
+        candidates = [{
+            "id": str(index), "titulo": title, "precoNumerico": price, "moeda": "BRL",
+            "link": f"https://www.facebook.com/marketplace/item/{index}/",
+        } for index, (title, price) in enumerate([
+            ("PlayStation 5 Slim com dois controles", 2500),
+            ("Controle DualSense para PS5", 300),
+            ("PS4 Slim", 800),
+            ("Console PS5", 2700),
+            ("Ps5 FAT", 1300),
+            ("Vendo meu Sony PlayStation 5 Digital", 2200),
+            ("Street Fighter 6 Years 1-2 Fighters Edition PS5 lacrado", 195),
+            ("Hotwheels Infinity Rush Ps5 lacrado", 395),
+            ("Sony Pulse Elite Midnight headset PS5", 600),
+            ("Controme PS5 Dualsense original Preto", 330),
+            ("Adaptador Cronus Zen Xbox PS5 PC", 1000),
+            ("PS5 — Mídia Física Sonic Superstars", 347),
+            ("PS5 Slim com jogos e controle", 2000),
+            ("Vendo controle de PS4 personalizado FIFA", 100),
+            ("Vendo 2 Controles DUALSHOCK 4 de PS4", 400),
+            ("Grand Theft Auto V Gta 5 Ps4", 170),
+            ("Vende-se Jogos de ps4 (valores na descrição)", 79),
+            ("Ratchet and Clank – PS4 Mídia Física", 80),
+            ("Game de Ps4 Gravity Rush 2 original", 80),
+            ("Temos todos os Jogos de PS4 instalação", 50),
+            ("Minecraft PlayStation 4 Edition - PS4 Mídia Física", 70),
+            ("Vendo PS4 Slim 500 GB com controle e jogos", 900),
+        ])]
+        ps5 = filter_opportunities(candidates, "PS5", 2700)
+        ps4 = filter_opportunities(candidates, "PS4", 1000)
+        self.assertEqual([item["id"] for item in ps5], ["0", "4", "5", "12"])
+        self.assertEqual([item["id"] for item in ps4], ["2", "21"])
+
+    def test_canon_generic_rule_never_overrides_specific_ceilings(self):
+        candidates = [{
+            "id": str(index), "titulo": title, "precoNumerico": price, "moeda": "BRL",
+            "link": f"https://www.facebook.com/marketplace/item/{index}/",
+        } for index, (title, price) in enumerate([
+            ("Canon EOS Rebel T3", 700),
+            ("Canon EOS Rebel T3", 550),
+            ("Canon T3 i com lente Canon 70-200", 900),
+            ("Canon EOS Rebel T7", 850),
+            ("Canon t5", 950),
+            ("Canon EOS 60D", 900),
+            ("Lente Canon EF 70–200mm f/2.8", 4700),
+            ("Tampa de lente Canon 70-200", 150),
+            ("Lente Tamron 70-200mm para Canon", 1800),
+            ("Impressora Canon", 200),
+        ])]
+        expected = {
+            "CANON": ["3"], "CANON T3": ["1"], "CANON T3i": ["2"],
+            "CANON T5": ["4"], "CANON 60D": ["5"], "CANON 70-200": ["6"],
+        }
+        with patch.object(Marketplace, "search", return_value=(candidates, None, None)):
+            for model, ids in expected.items():
+                with self.subTest(model=model):
+                    response = self.client.post("/oportunidades/consultar", json={"modelo": model})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual([item["id"] for item in response.json["resultados"]], ids)
+            response = self.client.post("/oportunidades/consultar-baratos")
+            self.assertEqual({item["id"] for item in response.json["resultados"]}, {"1", "2", "3", "4", "5", "6"})
+
+    def test_phrase_requests_find_titles_and_enrich_missing_descriptions_without_a_ceiling(self):
+        raw = search_response("1", "2", "3")
+        payload = json.loads(raw.text)
+        edges = payload["data"]["marketplace_search"]["feed_units"]["edges"]
+        for edge, title in zip(edges, ["Celta 2012 — ABAIXO DA FIPE", "Corsa 2010", "Baratolândia"]):
+            listing = edge["node"]["listing"]
+            listing["marketplace_listing_title"] = title
+            listing["listing_price"]["formatted_amount"] = "R$ 18000"
+        raw.text = json.dumps(payload)
+
+        def enrich(listing):
+            if listing.id == "2":
+                listing._data["description"] = "Vendo, pra sair rápido!"
+
+        with patch.object(
+            CometMarketplaceSearchContentPaginationQueryGraphQL, "send", return_value=raw,
+        ) as search, patch.object(MarketplaceListing, "_obtain_metadata", autospec=True, side_effect=enrich) as details:
+            response = self.client.post("/oportunidades/consultar", json={"frase": "ABAIXO DA FIPE"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([(item["id"], item["frasesEncontradas"]) for item in response.json["resultados"]], [
+            ("1", ["ABAIXO DA FIPE"]), ("2", ["PRA SAIR RAPIDO"]),
+        ])
+        self.assertEqual([call.args[0].id for call in details.call_args_list], ["2", "3"])
+        self.assertEqual(search.call_args.kwargs["filter_price_upper_bound"], 2147483647)
+
+    def test_cheap_route_scans_all_price_rules_without_a_query_from_the_client(self):
+        candidates = [
+            {
+                "id": "1", "titulo": "RTX3060 12 GB", "precoNumerico": 1699, "moeda": "BRL",
+                "link": "https://www.facebook.com/marketplace/item/1/",
+            },
+            {
+                "id": "2", "titulo": "RTX 3060 BARBADA", "precoNumerico": 1700, "moeda": "BRL",
+                "link": "https://www.facebook.com/marketplace/item/2/",
+            },
+            {
+                "id": "3", "titulo": "Celta abaixo da FIPE", "precoNumerico": 10000, "moeda": "BRL",
+                "link": "https://www.facebook.com/marketplace/item/3/",
+            },
+        ]
+        with patch.object(Marketplace, "search", return_value=(candidates, None, None)) as search:
+            response = self.client.post("/oportunidades/consultar-baratos", json={"radius": 65})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["total"], 1)
+        self.assertEqual([item["id"] for item in response.json["resultados"]], ["1"])
+        self.assertEqual(search.call_count, 14)
+        calls = [call.args[0].sdk_options for call in search.call_args_list]
+        self.assertEqual(calls[0]["filter_radius_km"], 65)
+        self.assertEqual({rule["query"]: rule["filter_price_upper_bound"] for rule in calls}["console PS5"], 2700)
+        self.assertTrue(all(not call.args[0].include_details for call in search.call_args_list))
+
+    def test_cheap_stream_reports_progress_and_preserves_results_on_provider_errors(self):
+        with patch.object(
+            Marketplace, "search",
+            side_effect=[([], None, None), MarketplaceError("limite_facebook", 429, "Limite atingido.")],
+        ) as search:
+            response = self.client.post(
+                "/oportunidades/consultar-baratos", headers={"Accept": "application/x-ndjson"},
+            )
+            events = [json.loads(line) for line in response.get_data(as_text=True).splitlines()]
+        self.assertEqual(response.mimetype, "application/x-ndjson")
+        self.assertEqual([event["tipo"] for event in events], [
+            "regras", "progresso", "resultados", "progresso", "erro", "fim",
+        ])
+        self.assertEqual(events[-2]["status"], 429)
+        self.assertEqual(events[-1]["concluidas"], 1)
+        self.assertEqual(search.call_count, 2)
 
 
 if __name__ == "__main__":

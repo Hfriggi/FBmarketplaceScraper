@@ -141,7 +141,7 @@ class Marketplace:
                         "falha_facebook", 502, "Não foi possível consultar o Marketplace.",
                     ) from None
 
-    def search(self, search, frozen, previous_session_version):
+    def search(self, search, frozen, previous_session_version, *, enrich_if=None):
         version = self.session_version()
         if frozen is not None and previous_session_version != version:
             raise MarketplaceError("cursor_expirado", 410, "A sessão mudou. Inicie a busca novamente.")
@@ -159,7 +159,7 @@ class Marketplace:
                 # SDK properties missing in a search hit trigger detail requests.
                 # Read the pinned model's parsed summary without doing that implicitly.
                 data = listing._asdict()
-                if search.include_details:
+                if search.include_details or (enrich_if is not None and enrich_if(data)):
                     try:
                         listing.ensure_full_metadata()
                     except MarketplaceListingNotFoundError:
